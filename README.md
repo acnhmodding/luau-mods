@@ -10,6 +10,7 @@ Animal Crossing: New Horizons (3.0.3) mods in Luau, rewritten ones and new ones.
 | `timetravel` | New: a NookPhone app to move the time while you play | |
 | `saveeditor` | New: a NookPhone app that edits the save while you play | |
 | `fishing` | New: a hooked fish is only caught once you keep it in the green bar | |
+| `alltime_shops` | New: Nook's Cranny and the Able Sisters never close | |
 
 The rewritten ones are changed versions, made in 2026: problems with them are not the original authors'.
 
