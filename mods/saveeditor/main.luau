@@ -4,6 +4,7 @@ local acnh = require("@acnh")
 local phone = require("@acnh/phone")
 local screen = require("@acnh/screen")
 local tables = require("@acnh/tables")
+local ui = require("@acnh/ui")
 local types = acnh.types
 
 local PAPER, INK = { 247, 241, 216 }, { 118, 105, 85 }
@@ -21,6 +22,53 @@ local CARD_HIDDEN = {
     "N_FavInv_00", "N_DateInv_00", "N_Fav_00", "N_RemakeOK_00", "N_Align_01", "N_Ef_00", "N_CaptureSh_00",
     "P_CaptureSh_00", "L_LoadingIcon_00", "P_Icon_00",
 }
+-- The pocket menu (PocketMenu), of which only its bag shows: N_Size_01 (y -40, at 1.13) and N_InOut_00 and N_Null_00
+-- (120 and -119.4) over N_ModeBag_00, which has the slots
+local POCKET = "PocketMenu"
+local POCKET_HIDDEN = {
+    "N_Bag40_05", "N_Normal20_01", "N_Normal30_00", "N_InOutEtc_00", "N_InOutEtc_01",
+    "N_Bag_06", "L_DragBtn_00", "L_ExchangeBtn_00", "N_In_02", "N_Loop_02", "N_InOut_01", "L_ReleasedInsectNum_00",
+}
+local POCKET_SCALE, POCKET_Y, POCKET_SLOTS = 1.13, -40, 120 - 119.4
+-- The bag is drawn by P_Capture_00, with what N_Capture_00 captures (DynamicCaptureUseName, DynamicCaptureOn), as large:
+-- under N_Size_00 (as N_Size_01), N_InOutBG_00 at 120, N_Bag_04 at -99.5 (-109.5 for 40, PocketMenu_ModeBag's), it at
+-- 212. The largest bag in it, P_Base40_00 (492 high): N_ChgScale_00 at -18 and 1.02, N_40_00 at 18, N_BaseIn_02 at -18,
+-- it at 18
+local BAG_04_Y = { [20] = -99.5, [30] = -99.5, [40] = -109.5 }
+local BAG_MIDDLE = POCKET_Y + POCKET_SCALE * (120 + BAG_04_Y[40] + 212 - 18 + 1.02 * (18 - 18 + 18))
+local BAG_HEIGHT = POCKET_SCALE * 1.02 * 492
+-- A slot (LPocketBtn), B_Btn_00 70 wide. The pocket menu shows an item's icon in P_Icon_00 and its count in T_Num_00
+-- with LPocketBtn_Num (0x30855b4), which shows T_Num_01 too. An empty one is as LPocketBtn_Invalid, its button's invalid
+-- look: N_Invalid_00's circle instead of N_Valid_00
+local SLOT = 70
+-- A text box's SetString (its vtable, 0x4a734b0, at 0x100): the slots' have no control to say it
+local TextPane = acnh.define({
+    TextPane = { base = "Pane", virtuals = { say = "0x100 void(ptr text, u16 at)" } },
+}).TextPane
+-- PocketMenu_ModeBag at frames 0, 1, 2: N_ModeBag_00's y, and the slots' lines (L_Btn_00 to 19, then L_BtnBag_00 to 19),
+-- at a scale, each at x and y
+local X20 = { -400, -312, -223, -134, -45, 45, 134, 223, 312, 400 }
+local X30 = { -396, -308, -220.5, -132.5, -44.5, 44.5, 132.5, 220.5, 308, 396 }
+local X40 = { -392, -304, -218, -131, -44, 44, 131, 218, 304, 392 }
+local X40_BAG = { -392, -304, -218, -131, -44, 44, 131, 218, 305, 392 }
+local BAGS = {
+    [20] = { y = 10, lines = {
+        { 0.95, X20, { 237, 258, 276, 284, 290, 290, 284, 276, 258, 237 } },
+        { 0.95, X20, { 133, 154, 171, 180, 185, 185, 180, 171, 154, 133 } },
+    } },
+    [30] = { y = 30, lines = {
+        { 0.93, X30, { 273, 294, 312, 320, 326, 326, 320, 312, 294, 273 } },
+        { 0.93, X30, { 179, 200, 217, 226, 231, 231, 226, 217, 200, 179 } },
+        { 0.9, X30, { 85, 106, 124, 132, 138, 138, 132, 124, 106, 85 } },
+    } },
+    [40] = { y = 10, lines = {
+        { 0.9, X40, { 302, 324, 343, 351, 357, 357, 351, 343, 324, 302 } },
+        { 0.9, X40, { 222, 245, 259, 268, 273, 273, 268, 259, 245, 222 } },
+        { 0.9, X40_BAG, { 136, 162, 176, 186, 191, 191, 186, 176, 162, 136 } },
+        { 0.9, X40_BAG, { 53, 78, 93, 102, 108, 108, 102, 93, 78, 53 } },
+    } },
+}
+
 local NOT_LEARNED = 0.35
 local FORM = 1100 -- as wide as the bank app's window (1000), with the cursor's room
 
@@ -104,6 +152,16 @@ local function background(root)
     root:rect({ width = 1920, height = 1080, color = PAPER })
     root:part("LCmnBg")
 end
+
+-- As the storage's header (Storage's P_Header_00): 1920 by 290 down from 550, its texture again across, a texel 1/0.97
+-- (its transform's scale) from where its pane is, its first 7% (its transform's -0.43) above. Ours, 512 by 512, has
+-- purple stripes in its first 300 rows, to a soft wave HEADER_DROP lower than the storage's
+local HEADER, HEADER_TEXTURE, TEXEL = { width = 1920, height = 290, top = 550 }, 512, 0.97
+local HEADER_DROP = 27 -- how much lower its wave is than the storage's, over the first line's icons
+local HEADER_UV = {
+    x = 0.5 - HEADER.width / 2 * TEXEL / HEADER_TEXTURE, y = 0.07 * 256 / HEADER_TEXTURE,
+    width = HEADER.width * TEXEL / HEADER_TEXTURE, height = HEADER.height * TEXEL / HEADER_TEXTURE,
+}
 
 -- A grid as the storage's, of count() slots: icon(index) and count(index) of each, the name of the one the cursor is on
 -- below it
@@ -303,6 +361,42 @@ function pages.Player(body)
     amount(body, "Poki", function() return acnh.poki() end, function(_, by) acnh.addPoki(by) end, 999999, "Poki")
 end
 
+-- What A does on a slot, slotAt(index) from 1: an item for an empty one, else another, how many, or none
+local function editSlot(slotAt, index)
+    local slot = slotAt(index)
+    if not isThere(slot) then
+        pickItem(function(id)
+            local item, now = acnh.item(id), slotAt(index)
+            if item and now then
+                put(now, item)
+            end
+        end)
+        return
+    end
+    screen.choose({ text = nameOf(slot.UniqueID), choices = { "Another item", "How many", "Take it away" } }, function(choice)
+        slot = slotAt(index)
+        if not slot then
+            return
+        elseif choice == 1 then
+            pickItem(function(id)
+                local item, now = acnh.item(id), slotAt(index)
+                if item and now then
+                    put(now, item)
+                end
+            end)
+        elseif choice == 2 then
+            screen.prompt({ max = 999, title = "How many" }, function(count)
+                local now = slotAt(index)
+                if count and isThere(now) then
+                    setCount(now, count)
+                end
+            end)
+        elseif choice == 3 then
+            empty(slot)
+        end
+    end)
+end
+
 -- A grid of slots: count() of them, slotAt(index) from 1
 local function slotGrid(body, count, slotAt)
     shelf(body, {
@@ -320,66 +414,309 @@ local function slotGrid(body, count, slotAt)
             return if isThere(slot) then nameOf(slot.UniqueID) else nil
         end,
         onPress = function(index)
-            local slot = slotAt(index)
-            if not isThere(slot) then
-                pickItem(function(id)
-                    local item, now = acnh.item(id), slotAt(index)
-                    if item and now then
-                        put(now, item)
-                    end
-                end)
-                return
-            end
-            screen.choose({ text = nameOf(slot.UniqueID), choices = { "Another item", "How many", "Take it away" } }, function(choice)
-                slot = slotAt(index)
-                if not slot then
-                    return
-                elseif choice == 1 then
-                    pickItem(function(id)
-                        local item, now = acnh.item(id), slotAt(index)
-                        if item and now then
-                            put(now, item)
-                        end
-                    end)
-                elseif choice == 2 then
-                    screen.prompt({ max = 999, title = "How many" }, function(count)
-                        local now = slotAt(index)
-                        if count and isThere(now) then
-                            setCount(now, count)
-                        end
-                    end)
-                elseif choice == 3 then
-                    empty(slot)
-                end
-            end)
+            editSlot(slotAt, index)
         end,
     })
 end
 
+-- The pocket menu's slots, in the order of the save's (0x3084880): L_Btn_00 to 19, then L_BtnBag_00 to 19
+local function slotName(index)
+    return if index <= 20 then string.format("L_Btn_%02d", index - 1) else string.format("L_BtnBag_%02d", index - 21)
+end
+
+-- shortcut: an icon stays borrowed until its slot shows another, so the last ones stay loaded after the screen closes
+local slotIcons = {} -- by slot (a pocket's index, a storage cell): { name, borrowed }
+local balloon -- the name of what the cursor is on, as the pocket menu's: the screen's, over all
+
+-- What tells one item from another, as a key: its id and its four bytes of parameters (a SaveItemName is 8)
+local function itemKey(item)
+    return `{item.UniqueID} {mem.read("u32", item._address + 4)}`
+end
+local countText = mem.alloc(8)
+
+-- LPocketBtn_Select at its end, on the slot the cursor is on: at its start it is as the layout has it
+local SELECT_SCALES = {
+    N_Select_01 = { 0.85, 1.1 }, N_Select_02 = { 0.9, 1 }, N_Select_03 = { 0.9, 1 }, N_Select_04 = { 0.9, 1 },
+    N_Btn_00 = { 0.7, 1 }, N_Btn_01 = { 0.7, 0.88 }, N_SelectFavo_00 = { 0.75, 0.95 }, N_SelectFavo_01 = { 0.75, 0.95 },
+    N_SelectRemake_00 = { 0.75, 0.95 }, N_SelectRemake_01 = { 0.75, 0.95 }, N_SelectFeatherRainbow_0 = { 0.75, 0.95 },
+    N_SelectAlpIcon_00 = { 0.75, 0.95 }, N_SelectEquip_00 = { 0.75, 0.95 }, N_SelectEquip_01 = { 0.75, 0.95 },
+}
+local SELECT_ALPHAS = { P_Base_00 = { 0, 255 }, N_SelectEquip_01 = { 0, 255 } }
+local SELECT_INK = { { 217, 192, 149 }, { 0, 119, 101 } } -- P_BaseInvBlue_00's white
+
+local function selectSlot(slot, isOn)
+    local at = if isOn then 2 else 1
+    for name, scales in SELECT_SCALES do
+        slot:find(name):resize(scales[at])
+    end
+    for name, alphas in SELECT_ALPHAS do
+        slot:find(name).alpha = alphas[at]
+    end
+    local white = slot:find("P_BaseInvBlue_00"):material(0).white
+    for i = 1, 3 do
+        white[i - 1] = SELECT_INK[at][i] -- as the animation does: the value as it is in the material
+    end
+end
+
+-- As LPocketBtn_Invalid (empty) or not, with the icon and, with LPocketBtn_Num, the count (LStorageBtn's are as those,
+-- but its Invalid shows and hides, where the pocket's turns alpha: byVisible). What is the same is not set
+local function showSlot(panes, index, slot)
+    local name = if isThere(slot) then slot:icon() else nil
+    local count = if name then countOf(slot) else 1
+    local held = slotIcons[index]
+    if (held and held.name) ~= name then
+        if held then
+            held.borrowed:drop()
+        end
+        held = name and { name = name, borrowed = ui.borrow(name) }
+        slotIcons[index] = held
+    end
+    if panes.shown ~= name then
+        local info = held and held.borrowed:info()
+        if info or not name then
+            panes.shown = name
+            panes.icon.visible = info ~= nil and panes.icon:show(info)
+            if panes.byVisible then
+                panes.valid.visible, panes.invalid.visible = name ~= nil, name == nil
+            else
+                panes.valid.alpha, panes.invalid.alpha = if name then 255 else 0, if name then 0 else 255
+            end
+        end
+    end
+    local said = if count > 1 then tostring(count) else ""
+    if panes.said ~= said then
+        panes.said = said
+        mem.setutf16(countText, 4, said)
+        for _, text in panes.counts do
+            text.visible = said ~= ""
+            TextPane(text._address):say(countText, 0)
+        end
+    end
+end
+
+-- As the pocket menu: its bag, of as many as the player has, with the slots where it has them
 function pages.Pockets(body)
     local pockets = perFrame(function()
         local player = me()
         return if player then player:pockets() else {}
     end)
-    slotGrid(body, function()
-        return #pockets()
-    end, function(index)
+    local function slotAt(index)
         return pockets()[index]
-    end)
+    end
+    if game.api < 2 then -- its screens take no part without a control, as PocketMenu is
+        slotGrid(body, function()
+            return #pockets()
+        end, slotAt)
+        return
+    end
+    local size = if BAGS[#pockets()] then #pockets() else 20
+    local places = {} -- of the slots: x, y and scale in the bag's group
+    for _, line in BAGS[size].lines do
+        for i, x in line[2] do
+            local y = POCKET_Y + POCKET_SCALE * (POCKET_SLOTS + BAGS[size].y + line[3][i]) - BAG_MIDDLE
+            table.insert(places, { x = POCKET_SCALE * x, y = y, scale = POCKET_SCALE * line[1] })
+        end
+    end
+    -- The buttons, then the bag (a part with no control is the last part), whose slots show what is in them
+    local bag = body:group({ height = BAG_HEIGHT })
+    local slots = {}
+    for index, at in places do
+        table.insert(slots, bag:button({
+            x = at.x, y = at.y, width = SLOT * at.scale, height = SLOT * at.scale, sideways = false,
+            onPress = function()
+                editSlot(slotAt, index)
+            end,
+        }))
+    end
+    local panes -- of the slots, found once: the bag's are many
+    local selected, named -- the slot the cursor is on, and the item whose name shows
+    bag:part(POCKET, {
+        y = -BAG_MIDDLE,
+        onFrame = function(control)
+            if not panes then
+                panes = {}
+                hide(POCKET_HIDDEN)(control)
+                -- PocketMenu_ModeBag's
+                for each in BAGS do
+                    control:find(`N_{each}_00`).visible = each == size
+                end
+                control:find("N_ChgScale_00"):resize(if size == 40 then 1.02 else 1)
+                control:find("N_Bag_04"):moveTo(0, BAG_04_Y[size])
+                control:find("N_ModeBag_00"):moveTo(0, BAGS[size].y)
+                control:find("N_Bag_00").alpha = if size > 20 then 255 else 0
+                for index = 1, 40 do
+                    local slot = control:find(slotName(index))
+                    slot.visible = index <= size
+                    panes[index] = {
+                        shown = false, -- not yet as it is, also when it is empty (nil)
+                        slot = slot, valid = slot:find("N_Valid_00"), invalid = slot:find("N_Invalid_00"),
+                        icon = slot:find("P_Icon_00"),
+                        counts = { slot:find("T_Num_00"), slot:find("T_Num_01") },
+                    }
+                end
+                local index = 0
+                for _, line in BAGS[size].lines do
+                    for i, x in line[2] do
+                        index += 1
+                        panes[index].slot:moveTo(x, line[3][i])
+                        panes[index].slot:resize(line[1])
+                    end
+                end
+            end
+            for index in places do
+                showSlot(panes[index], index, slotAt(index))
+            end
+            local focused = body.owner.focused
+            local now = focused and table.find(slots, focused)
+            if now ~= selected then
+                if selected then
+                    selectSlot(panes[selected].slot, false)
+                end
+                if now then
+                    selectSlot(panes[now].slot, true)
+                end
+                selected = now
+            end
+            local item = now and slotAt(now)
+            local id = item and itemKey(item)
+            if id ~= named then
+                named = id
+                if item then
+                    balloon:showName(slots[now], item)
+                end
+            end
+        end,
+    })
 end
+
+-- The house's storage (Storage): its list, L_BtnList_00 (LBtnListStorage), of LStorageBtn, 198 wide and 190 apart,
+-- the first line's middle at y 219 (L_Btn_00 at 285, the list at -68, N_InOut_00 at 2 as it is in) and on past the
+-- bottom of the screen, with a page of 4 lines; its scroll bar, L_ScrollBar_00 (LCmnScrollBar) at 882, -48
+local STORAGE_TOP, STORAGE_BAR, SCREEN_BOTTOM = 219 + 190 / 2, { 882, -48 }, -540
+local STORAGE_HEIGHT = STORAGE_TOP - SCREEN_BOTTOM
+local STORAGE_HIDDEN = { "L_LoadingIcon_00", "N_Equip_00", "N_EfEmpty_00" }
+local STORAGE_INK = { { 232, 200, 125 }, { 0, 119, 101 } } -- P_BaseInv_00's white, as LStorageBtn_Select has it
+-- Its art, N_BtnScale_00, at -28, 28, or -22, 22 with a count (LStorageBtn_Num); its button, B_Btn_00, where the cursor
+-- goes, as big as the icon in it, 128, or the empty circle, 50 at 22, -22 in it (LStorageBtn_Invalid)
+local STORAGE_ART, STORAGE_COUNTED = { -28, 28 }, { -22, 22 }
+local STORAGE_HITS = {
+    full = { x = STORAGE_ART[1], y = STORAGE_ART[2], width = 128, height = 128 },
+    counted = { x = STORAGE_COUNTED[1], y = STORAGE_COUNTED[2], width = 128, height = 128 },
+    empty = { x = STORAGE_ART[1] + 22, y = STORAGE_ART[2] - 22, width = 50, height = 50 },
+}
+local BODY_Y = -60 -- the middle of what the pages are in
+local ScrollBar = acnh.define({
+    -- Where the knob is, 0 to 1 from the bottom, put there by place (0x3c759c4); size: how long the knob is, of the bar
+    ScrollBar = {
+        base = "ScrollBarCtrl",
+        fields = { position = "0x2e0 f32" },
+        -- fit: where the knob goes from and to, N_ScrollArea_00's middle and size less the knob's (0x3c75be4)
+        methods = { place = "0x3c759c4 void()", size = "0x3c75d14 void(f32 part)", fit = "0x3c75be4 void()" },
+    },
+}).ScrollBar
+local nothing = types.SaveItemName.new() -- what hides the name, as an empty slot does
+nothing.UniqueID = 0xfffe
 
 function pages.Storage(body)
     local function holder()
         local player = me()
         return player and player.other.ItemChest.ItemHolder
     end
-    slotGrid(body, function()
+    local function count()
         local all = holder()
         return if all then all.CurrentUseSize else 0
-    end, function(index)
+    end
+    local function slotAt(index)
         local all = holder()
         return if all and index <= all.CurrentUseSize then all.Item[index - 1] else nil
-    end)
+    end
+    if game.api < 2 then -- its screens have no name balloons, page turns or scroll bars
+        slotGrid(body, count, slotAt)
+        return
+    end
+    local shelf = body:group({ height = STORAGE_HEIGHT })
+    local panes = {} -- of the cells' slots, by their control
+    -- Of each cell, its LStorageBtn: the name is over its middle, the icon's, not the cursor's (B_Btn_00's), as the
+    -- balloon (0x3012438) is over the middle of what it is given
+    local arts = {}
+    local list = shelf:list({
+        y = STORAGE_TOP - STORAGE_HEIGHT / 2 - BODY_Y, width = SHELF_COLUMNS * SHELF_ROW[1], height = STORAGE_HEIGHT,
+        columns = SHELF_COLUMNS, rowHeight = SHELF_ROW[2], gap = 0, count = count, sideways = false,
+        hit = function(index)
+            local slot = slotAt(index)
+            return if not isThere(slot) then STORAGE_HITS.empty
+                elseif countOf(slot) > 1 then STORAGE_HITS.counted
+                else STORAGE_HITS.full
+        end,
+        around = 1, -- its cells' controls are made in the screen's heap, which has room for no more of them
+        onPress = function(index)
+            editSlot(slotAt, index)
+        end,
+        cell = function(cell)
+            arts[cell] = cell:part(SHELF, {
+                onFrame = function(control, node)
+                    local these = panes[control._address]
+                    if not these then
+                        hide(STORAGE_HIDDEN)(control)
+                        these = {
+                            shown = false, byVisible = true, lit = false,
+                            valid = control:find("N_Valid_00"), invalid = control:find("N_Invalid_00"),
+                            icon = control:find("P_Icon_00"), circle = control:find("P_BaseInv_00"),
+                            art = control:find("N_BtnScale_00"),
+                            counts = { control:find("T_Num_00"), control:find("T_Num_01") },
+                        }
+                        panes[control._address] = these
+                    end
+                    local slot = slotAt(node.cell.index)
+                    showSlot(these, node.cell, slot)
+                    local at = if isThere(slot) and countOf(slot) > 1 then STORAGE_COUNTED else STORAGE_ART
+                    if these.art.translate.x ~= at[1] then
+                        these.art:moveTo(at[1], at[2])
+                    end
+                    local lit = body.owner.focused == node.cell
+                    if these.lit ~= lit then
+                        these.lit = lit
+                        local white = these.circle:material(0).white
+                        for i = 1, 3 do
+                            white[i - 1] = STORAGE_INK[if lit then 2 else 1][i]
+                        end
+                    end
+                end,
+            })
+        end,
+    })
+    local named -- what the name is of: the slot and its item
+    local sized -- the lines the knob is sized for
+    local shortened -- the bar's control, once shorter
+    shelf:part("LCmnScrollBar", {
+        x = STORAGE_BAR[1], y = STORAGE_BAR[2] - BODY_Y - HEADER_DROP / 2,
+        onFrame = function(control)
+            local bar = ScrollBar(control._address)
+            if shortened ~= control then -- as much shorter at its top as our header is lower than the storage's
+                shortened, sized = control, nil
+                local area, track = control:find("N_ScrollArea_00"), control:find("W_ScrollBar_00")
+                area.size, area.moved = vector.create(area.size.x, area.size.y - HEADER_DROP), true
+                track.size, track.moved = vector.create(track.size.x - HEADER_DROP, track.size.y), true -- turned up
+                bar:fit()
+            end
+            -- as the game's lists put theirs (0x3763480): at 1 at the top, as long as the lines seen are of all
+            bar.position = 1 - list:scrolled()
+            bar:place()
+            local lines, seen = math.ceil(count() / SHELF_COLUMNS), STORAGE_HEIGHT // SHELF_ROW[2]
+            if lines ~= sized and seen < lines then
+                sized = lines
+                bar:size(seen / lines)
+            end
+            local focused = body.owner.focused
+            local index = focused and focused.of == list and not list.pageIndex and focused.index
+            local item = index and slotAt(index) or nothing
+            local id = if index then `{index} {itemKey(item)}` else nil
+            if id ~= named then
+                named = id
+                balloon:showName(arts[if index then focused else list.ring.cells[1]], item)
+            end
+        end,
+    })
 end
 
 function pages.Recipes(body)
@@ -516,6 +853,7 @@ local TABS = {
     { name = "Island", icon = "Layout_MenuIcon_Kabu" },
 }
 local TABS_Y = 438 -- MenuRecipe's W_CategoryBase_00
+local TAB_INK = { 104, 58, 160 } -- the shown tab's icon: a darker purple than the header's
 
 local shown = "Player"
 local body
@@ -525,6 +863,14 @@ editor = screen.new({
     color = COLOR,
     build = function(root)
         background(root)
+        -- Over the pages, as these are drawn after what is made after them: the header, then the tabs, then the name
+        -- of what the cursor is on (made before the pockets' bag, whose layout has no control so it is the last part)
+        if game.api >= 2 then -- before, images showed all of their texture
+            root:image({
+                y = HEADER.top - HEADER.height / 2, width = HEADER.width, height = HEADER.height, uv = HEADER_UV,
+                texture = "Layout_SaveEditorHeader", onTop = true,
+            })
+        end
         local tabs = root:tabs(TABS, function()
             return shown
         end, function(name)
@@ -532,8 +878,9 @@ editor = screen.new({
             editor:key("x", nil)
             body:clear()
             pages[name](body)
-        end)
-        tabs.props.y = TABS_Y
+        end, { ink = TAB_INK })
+        tabs.props.y, tabs.props.onTop = TABS_Y, true
+        balloon = if game.api >= 2 then root:part("LPocketBalloon", { onTop = true }) else nil
         body = root:column({ y = -60, width = 1660, gap = 16 })
         pages[shown](body)
     end,
