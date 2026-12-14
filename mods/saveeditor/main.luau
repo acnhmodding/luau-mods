@@ -408,7 +408,13 @@ function pages.Pockets(body)
     local function slotAt(index)
         return pockets()[index]
     end
-    local size = if BAGS[#pockets()] then #pockets() else 20
+    if game.api < 2 then -- its screens take no part without a control, as PocketMenu is
+        slotGrid(body, function()
+            return #pockets()
+        end, slotAt)
+        return
+    end
+    local size =if BAGS[#pockets()] then #pockets() else 20
     local hideRest = hide(POCKET_HIDDEN)
     local bag = body:group({ height = BAG_HEIGHT })
     bag:part(POCKET, {
