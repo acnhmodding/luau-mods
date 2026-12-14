@@ -4,6 +4,7 @@ local acnh = require("@acnh")
 local phone = require("@acnh/phone")
 local screen = require("@acnh/screen")
 local tables = require("@acnh/tables")
+local ui = require("@acnh/ui")
 local types = acnh.types
 
 local PAPER, INK = { 247, 241, 216 }, { 118, 105, 85 }
@@ -25,16 +26,25 @@ local CARD_HIDDEN = {
 -- (120 and -119.4) over N_ModeBag_00, which has the slots
 local POCKET = "PocketMenu"
 local POCKET_HIDDEN = {
-    "N_InOutBG_00", "N_Bag40_05", "N_Normal20_01", "N_Normal30_00", "N_InOutEtc_00", "N_InOutEtc_01", "N_ModeItemSel_00",
+    "N_Bag40_05", "N_Normal20_01", "N_Normal30_00", "N_InOutEtc_00", "N_InOutEtc_01",
     "N_Bag_06", "L_DragBtn_00", "L_ExchangeBtn_00", "N_In_02", "N_Loop_02", "N_InOut_01", "L_ReleasedInsectNum_00",
 }
 local POCKET_SCALE, POCKET_Y, POCKET_SLOTS = 1.13, -40, 120 - 119.4
--- The largest bag, P_Base40_00 (492 high): N_Size_00 as N_Size_01, N_Capture_00 at 212, N_ChgScale_00 at -18 and 1.02,
--- N_40_00 at 18, N_BaseIn_02 at -18, it at 18
-local BAG_MIDDLE = POCKET_Y + POCKET_SCALE * (212 - 18 + 1.02 * (18 - 18 + 18))
+-- The bag is drawn by P_Capture_00, with what N_Capture_00 captures (DynamicCaptureUseName, DynamicCaptureOn), as large:
+-- under N_Size_00 (as N_Size_01), N_InOutBG_00 at 120, N_Bag_04 at -99.5 (-109.5 for 40, PocketMenu_ModeBag's), it at
+-- 212. The largest bag in it, P_Base40_00 (492 high): N_ChgScale_00 at -18 and 1.02, N_40_00 at 18, N_BaseIn_02 at -18,
+-- it at 18
+local BAG_04_Y = { [20] = -99.5, [30] = -99.5, [40] = -109.5 }
+local BAG_MIDDLE = POCKET_Y + POCKET_SCALE * (120 + BAG_04_Y[40] + 212 - 18 + 1.02 * (18 - 18 + 18))
 local BAG_HEIGHT = POCKET_SCALE * 1.02 * 492
--- A slot (LPocketBtn): B_Btn_00 70 wide, P_Icon_00 128 at 0.7, T_Num_01 at 30, -30 in N_Select_02 at 0.9
-local SLOT, SLOT_ICON, SLOT_COUNT, SLOT_COUNT_SIZE = 70, 128 * 0.7, 30 * 0.9, 30 * 0.9
+-- A slot (LPocketBtn), B_Btn_00 70 wide. The pocket menu shows an item's icon in P_Icon_00 and its count in T_Num_00
+-- with LPocketBtn_Num (0x30855b4), which shows T_Num_01 too. An empty one is as LPocketBtn_Invalid, its button's invalid
+-- look: N_Invalid_00's circle instead of N_Valid_00
+local SLOT = 70
+-- A text box's SetString (its vtable, 0x4a734b0, at 0x100): the slots' have no control to say it
+local TextPane = acnh.define({
+    TextPane = { base = "Pane", virtuals = { say = "0x100 void(ptr text, u16 at)" } },
+}).TextPane
 -- PocketMenu_ModeBag at frames 0, 1, 2: N_ModeBag_00's y, and the slots' lines (L_Btn_00 to 19, then L_BtnBag_00 to 19),
 -- at a scale, each at x and y
 local X20 = { -400, -312, -223, -134, -45, 45, 134, 223, 312, 400 }
@@ -399,6 +409,70 @@ local function slotGrid(body, count, slotAt)
     })
 end
 
+-- The pocket menu's slots, in the order of the save's (0x3084880): L_Btn_00 to 19, then L_BtnBag_00 to 19
+local function slotName(index)
+    return if index <= 20 then string.format("L_Btn_%02d", index - 1) else string.format("L_BtnBag_%02d", index - 21)
+end
+
+-- shortcut: an icon stays borrowed until its slot shows another, so the last bag's stay loaded after the screen closes
+local pocketIcons = {} -- by slot: { name, borrowed }
+local countText = mem.alloc(8)
+
+-- LPocketBtn_Select at its end, on the slot the cursor is on: at its start it is as the layout has it
+local SELECT_SCALES = {
+    N_Select_01 = { 0.85, 1.1 }, N_Select_02 = { 0.9, 1 }, N_Select_03 = { 0.9, 1 }, N_Select_04 = { 0.9, 1 },
+    N_Btn_00 = { 0.7, 1 }, N_Btn_01 = { 0.7, 0.88 }, N_SelectFavo_00 = { 0.75, 0.95 }, N_SelectFavo_01 = { 0.75, 0.95 },
+    N_SelectRemake_00 = { 0.75, 0.95 }, N_SelectRemake_01 = { 0.75, 0.95 }, N_SelectFeatherRainbow_0 = { 0.75, 0.95 },
+    N_SelectAlpIcon_00 = { 0.75, 0.95 }, N_SelectEquip_00 = { 0.75, 0.95 }, N_SelectEquip_01 = { 0.75, 0.95 },
+}
+local SELECT_ALPHAS = { P_Base_00 = { 0, 255 }, N_SelectEquip_01 = { 0, 255 } }
+local SELECT_INK = { { 217, 192, 149 }, { 0, 119, 101 } } -- P_BaseInvBlue_00's white
+
+local function selectSlot(slot, isOn)
+    local at = if isOn then 2 else 1
+    for name, scales in SELECT_SCALES do
+        slot:find(name):resize(scales[at])
+    end
+    for name, alphas in SELECT_ALPHAS do
+        slot:find(name).alpha = alphas[at]
+    end
+    local white = slot:find("P_BaseInvBlue_00"):material(0).white
+    for i = 1, 3 do
+        white[i - 1] = SELECT_INK[at][i] -- as the animation does: the value as it is in the material
+    end
+end
+
+-- As LPocketBtn_Invalid (empty) or not, with the icon and, with LPocketBtn_Num, the count. What is the same is not set
+local function showSlot(panes, index, slot)
+    local name = if isThere(slot) then slot:icon() else nil
+    local count = if name then countOf(slot) else 1
+    local held = pocketIcons[index]
+    if (held and held.name) ~= name then
+        if held then
+            held.borrowed:drop()
+        end
+        held = name and { name = name, borrowed = ui.borrow(name) }
+        pocketIcons[index] = held
+    end
+    if panes.shown ~= name then
+        local info = held and held.borrowed:info()
+        if info or not name then
+            panes.shown = name
+            panes.icon.visible = info ~= nil and panes.icon:show(info)
+            panes.valid.alpha, panes.invalid.alpha = if name then 255 else 0, if name then 0 else 255
+        end
+    end
+    local said = if count > 1 then tostring(count) else ""
+    if panes.said ~= said then
+        panes.said = said
+        mem.setutf16(countText, 4, said)
+        for _, text in panes.counts do
+            text.visible = said ~= ""
+            TextPane(text._address):say(countText, 0)
+        end
+    end
+end
+
 -- As the pocket menu: its bag, of as many as the player has, with the slots where it has them
 function pages.Pockets(body)
     local pockets = perFrame(function()
@@ -414,51 +488,86 @@ function pages.Pockets(body)
         end, slotAt)
         return
     end
-    local size =if BAGS[#pockets()] then #pockets() else 20
-    local hideRest = hide(POCKET_HIDDEN)
+    local size = if BAGS[#pockets()] then #pockets() else 20
+    local places = {} -- of the slots: x, y and scale in the bag's group
+    for _, line in BAGS[size].lines do
+        for i, x in line[2] do
+            local y = POCKET_Y + POCKET_SCALE * (POCKET_SLOTS + BAGS[size].y + line[3][i]) - BAG_MIDDLE
+            table.insert(places, { x = POCKET_SCALE * x, y = y, scale = POCKET_SCALE * line[1] })
+        end
+    end
+    -- The buttons, then the bag (a part with no control is the last part), whose slots show what is in them
     local bag = body:group({ height = BAG_HEIGHT })
+    local slots = {}
+    for index, at in places do
+        table.insert(slots, bag:button({
+            x = at.x, y = at.y, width = SLOT * at.scale, height = SLOT * at.scale,
+            onPress = function()
+                editSlot(slotAt, index)
+            end,
+        }))
+    end
+    -- The name of what the cursor is on, as the pocket menu's: its control has to be made, so it comes before the bag
+    local balloon = bag:part("LPocketBalloon", { onTop = true })
+    local panes -- of the slots, found once: the bag's are many
+    local selected, named -- the slot the cursor is on, and the item whose name shows
     bag:part(POCKET, {
         y = -BAG_MIDDLE,
         onFrame = function(control)
-            hideRest(control)
-            for each in BAGS do
-                control:find(`N_{each}_00`).visible = each == size
+            if not panes then
+                panes = {}
+                hide(POCKET_HIDDEN)(control)
+                -- PocketMenu_ModeBag's
+                for each in BAGS do
+                    control:find(`N_{each}_00`).visible = each == size
+                end
+                control:find("N_ChgScale_00"):resize(if size == 40 then 1.02 else 1)
+                control:find("N_Bag_04"):moveTo(0, BAG_04_Y[size])
+                control:find("N_ModeBag_00"):moveTo(0, BAGS[size].y)
+                control:find("N_Bag_00").alpha = if size > 20 then 255 else 0
+                for index = 1, 40 do
+                    local slot = control:find(slotName(index))
+                    slot.visible = index <= size
+                    panes[index] = {
+                        shown = false, -- not yet as it is, also when it is empty (nil)
+                        slot = slot, valid = slot:find("N_Valid_00"), invalid = slot:find("N_Invalid_00"),
+                        icon = slot:find("P_Icon_00"),
+                        counts = { slot:find("T_Num_00"), slot:find("T_Num_01") },
+                    }
+                end
+                local index = 0
+                for _, line in BAGS[size].lines do
+                    for i, x in line[2] do
+                        index += 1
+                        panes[index].slot:moveTo(x, line[3][i])
+                        panes[index].slot:resize(line[1])
+                    end
+                end
             end
-            control:find("N_ChgScale_00"):resize(if size == 40 then 1.02 else 1) -- PocketMenu_ModeBag's
+            for index in places do
+                showSlot(panes[index], index, slotAt(index))
+            end
+            local focused = body.owner.focused
+            local now = focused and table.find(slots, focused)
+            if now ~= selected then
+                if selected then
+                    selectSlot(panes[selected].slot, false)
+                end
+                if now then
+                    selectSlot(panes[now].slot, true)
+                end
+                selected = now
+            end
+            local item = now and slotAt(now)
+            local id = item and `{item.UniqueID} {item.FreeParam}`
+            if id ~= named then
+                named = id
+                if item then
+                    balloon:showName(slots[now], item)
+                end
+            end
         end,
     })
-    local slots = {}
-    for _, line in BAGS[size].lines do
-        local scale, xs, ys = POCKET_SCALE * line[1], line[2], line[3]
-        for i, x in xs do
-            local index = #slots + 1
-            local y = POCKET_Y + POCKET_SCALE * (POCKET_SLOTS + BAGS[size].y + ys[i]) - BAG_MIDDLE
-            local slot = bag:button({
-                x = POCKET_SCALE * x, y = y, width = SLOT * scale, height = SLOT * scale,
-                onPress = function()
-                    editSlot(slotAt, index)
-                end,
-            })
-            slot:image({ width = SLOT_ICON * scale, height = SLOT_ICON * scale, texture = function()
-                local now = slotAt(index)
-                return if isThere(now) then now:icon() else nil
-            end })
-            slot:text(function()
-                local now = slotAt(index)
-                local count = if isThere(now) then countOf(now) else 1
-                return if count > 1 then tostring(count) else ""
-            end, {
-                x = SLOT_COUNT * scale, y = -SLOT_COUNT * scale, size = SLOT_COUNT_SIZE * scale, color = SHELF_INK, room = 4,
-            })
-            table.insert(slots, slot)
-        end
-    end
-    body:text(function()
-        local focused = body.owner.focused
-        local index = focused and table.find(slots, focused)
-        local now = if index then slotAt(index) else nil
-        return if isThere(now) then nameOf(now.UniqueID) else ""
-    end, { size = 36, color = INK, room = 48 })
 end
 
 function pages.Storage(body)
