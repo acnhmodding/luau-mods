@@ -414,8 +414,13 @@ local function slotName(index)
     return if index <= 20 then string.format("L_Btn_%02d", index - 1) else string.format("L_BtnBag_%02d", index - 21)
 end
 
--- shortcut: an icon stays borrowed until its slot shows another, so the last bag's stay loaded after the screen closes
-local pocketIcons = {} -- by slot: { name, borrowed }
+-- shortcut: an icon stays borrowed until its slot shows another, so the last ones stay loaded after the screen closes
+local slotIcons = {} -- by slot (a pocket's index, a storage cell): { name, borrowed }
+
+-- What tells one item from another, as a key: its id and its four bytes of parameters (a SaveItemName is 8)
+local function itemKey(item)
+    return `{item.UniqueID} {mem.read("u32", item._address + 4)}`
+end
 local countText = mem.alloc(8)
 
 -- LPocketBtn_Select at its end, on the slot the cursor is on: at its start it is as the layout has it
@@ -442,24 +447,29 @@ local function selectSlot(slot, isOn)
     end
 end
 
--- As LPocketBtn_Invalid (empty) or not, with the icon and, with LPocketBtn_Num, the count. What is the same is not set
+-- As LPocketBtn_Invalid (empty) or not, with the icon and, with LPocketBtn_Num, the count (LStorageBtn's are as those,
+-- but its Invalid shows and hides, where the pocket's turns alpha: byVisible). What is the same is not set
 local function showSlot(panes, index, slot)
     local name = if isThere(slot) then slot:icon() else nil
     local count = if name then countOf(slot) else 1
-    local held = pocketIcons[index]
+    local held = slotIcons[index]
     if (held and held.name) ~= name then
         if held then
             held.borrowed:drop()
         end
         held = name and { name = name, borrowed = ui.borrow(name) }
-        pocketIcons[index] = held
+        slotIcons[index] = held
     end
     if panes.shown ~= name then
         local info = held and held.borrowed:info()
         if info or not name then
             panes.shown = name
             panes.icon.visible = info ~= nil and panes.icon:show(info)
-            panes.valid.alpha, panes.invalid.alpha = if name then 255 else 0, if name then 0 else 255
+            if panes.byVisible then
+                panes.valid.visible, panes.invalid.visible = name ~= nil, name == nil
+            else
+                panes.valid.alpha, panes.invalid.alpha = if name then 255 else 0, if name then 0 else 255
+            end
         end
     end
     local said = if count > 1 then tostring(count) else ""
@@ -501,7 +511,7 @@ function pages.Pockets(body)
     local slots = {}
     for index, at in places do
         table.insert(slots, bag:button({
-            x = at.x, y = at.y, width = SLOT * at.scale, height = SLOT * at.scale,
+            x = at.x, y = at.y, width = SLOT * at.scale, height = SLOT * at.scale, sideways = false,
             onPress = function()
                 editSlot(slotAt, index)
             end,
@@ -559,7 +569,7 @@ function pages.Pockets(body)
                 selected = now
             end
             local item = now and slotAt(now)
-            local id = item and `{item.UniqueID} {item.FreeParam}`
+            local id = item and itemKey(item)
             if id ~= named then
                 named = id
                 if item then
@@ -570,18 +580,123 @@ function pages.Pockets(body)
     })
 end
 
+-- The house's storage (Storage): its list, L_BtnList_00 (LBtnListStorage), of LStorageBtn, 198 wide and 190 apart,
+-- the first line's middle at y 219 (L_Btn_00 at 285, the list at -68, N_InOut_00 at 2 as it is in) and on past the
+-- bottom of the screen, with a page of 4 lines; its scroll bar, L_ScrollBar_00 (LCmnScrollBar) at 882, -48
+local STORAGE_TOP, STORAGE_BAR, SCREEN_BOTTOM = 219 + 190 / 2, { 882, -48 }, -540
+local STORAGE_HEIGHT = STORAGE_TOP - SCREEN_BOTTOM
+local STORAGE_HIDDEN = { "L_LoadingIcon_00", "N_Equip_00", "N_EfEmpty_00" }
+local STORAGE_INK = { { 232, 200, 125 }, { 0, 119, 101 } } -- P_BaseInv_00's white, as LStorageBtn_Select has it
+-- Its art, N_BtnScale_00, at -28, 28, or -22, 22 with a count (LStorageBtn_Num); its button, B_Btn_00, where the cursor
+-- goes, as big as the icon in it, 128, or the empty circle, 50 at 22, -22 in it (LStorageBtn_Invalid)
+local STORAGE_ART, STORAGE_COUNTED = { -28, 28 }, { -22, 22 }
+local STORAGE_HITS = {
+    full = { x = STORAGE_ART[1], y = STORAGE_ART[2], width = 128, height = 128 },
+    counted = { x = STORAGE_COUNTED[1], y = STORAGE_COUNTED[2], width = 128, height = 128 },
+    empty = { x = STORAGE_ART[1] + 22, y = STORAGE_ART[2] - 22, width = 50, height = 50 },
+}
+local BODY_Y = -60 -- the middle of what the pages are in
+local ScrollBar = acnh.define({
+    -- Where the knob is, 0 to 1 from the bottom, put there by place (0x3c759c4); size: how long the knob is, of the bar
+    ScrollBar = {
+        base = "ScrollBarCtrl",
+        fields = { position = "0x2e0 f32" },
+        methods = { place = "0x3c759c4 void()", size = "0x3c75d14 void(f32 part)" },
+    },
+}).ScrollBar
+local nothing = types.SaveItemName.new() -- what hides the name, as an empty slot does
+nothing.UniqueID = 0xfffe
+
 function pages.Storage(body)
     local function holder()
         local player = me()
         return player and player.other.ItemChest.ItemHolder
     end
-    slotGrid(body, function()
+    local function count()
         local all = holder()
         return if all then all.CurrentUseSize else 0
-    end, function(index)
+    end
+    local function slotAt(index)
         local all = holder()
         return if all and index <= all.CurrentUseSize then all.Item[index - 1] else nil
-    end)
+    end
+    if game.api < 2 then -- its screens have no name balloons, page turns or scroll bars
+        slotGrid(body, count, slotAt)
+        return
+    end
+    local shelf = body:group({ height = STORAGE_HEIGHT })
+    local balloon = shelf:part("LPocketBalloon", { onTop = true })
+    local panes = {} -- of the cells' slots, by their control
+    local list = shelf:list({
+        y = STORAGE_TOP - STORAGE_HEIGHT / 2 - BODY_Y, width = SHELF_COLUMNS * SHELF_ROW[1], height = STORAGE_HEIGHT,
+        columns = SHELF_COLUMNS, rowHeight = SHELF_ROW[2], gap = 0, count = count, sideways = false,
+        hit = function(index)
+            local slot = slotAt(index)
+            return if not isThere(slot) then STORAGE_HITS.empty
+                elseif countOf(slot) > 1 then STORAGE_HITS.counted
+                else STORAGE_HITS.full
+        end,
+        around = 1, -- its cells' controls are made in the screen's heap, which has room for no more of them
+        onPress = function(index)
+            editSlot(slotAt, index)
+        end,
+        cell = function(cell)
+            cell:part(SHELF, {
+                onFrame = function(control, node)
+                    local these = panes[control._address]
+                    if not these then
+                        hide(STORAGE_HIDDEN)(control)
+                        these = {
+                            shown = false, byVisible = true, lit = false,
+                            valid = control:find("N_Valid_00"), invalid = control:find("N_Invalid_00"),
+                            icon = control:find("P_Icon_00"), circle = control:find("P_BaseInv_00"),
+                            art = control:find("N_BtnScale_00"),
+                            counts = { control:find("T_Num_00"), control:find("T_Num_01") },
+                        }
+                        panes[control._address] = these
+                    end
+                    local slot = slotAt(node.cell.index)
+                    showSlot(these, node.cell, slot)
+                    local at = if isThere(slot) and countOf(slot) > 1 then STORAGE_COUNTED else STORAGE_ART
+                    if these.art.translate.x ~= at[1] then
+                        these.art:moveTo(at[1], at[2])
+                    end
+                    local lit = body.owner.focused == node.cell
+                    if these.lit ~= lit then
+                        these.lit = lit
+                        local white = these.circle:material(0).white
+                        for i = 1, 3 do
+                            white[i - 1] = STORAGE_INK[if lit then 2 else 1][i]
+                        end
+                    end
+                end,
+            })
+        end,
+    })
+    local named -- what the name is of: the slot and its item
+    local sized -- the lines the knob is sized for
+    shelf:part("LCmnScrollBar", {
+        x = STORAGE_BAR[1], y = STORAGE_BAR[2] - BODY_Y,
+        onFrame = function(control)
+            -- as the game's lists put theirs (0x3763480): at 1 at the top, as long as the lines seen are of all
+            local bar = ScrollBar(control._address)
+            bar.position = 1 - list:scrolled()
+            bar:place()
+            local lines, seen = math.ceil(count() / SHELF_COLUMNS), STORAGE_HEIGHT // SHELF_ROW[2]
+            if lines ~= sized and seen < lines then
+                sized = lines
+                bar:size(seen / lines)
+            end
+            local focused = body.owner.focused
+            local index = focused and focused.of == list and not list.pageIndex and focused.index
+            local item = index and slotAt(index) or nothing
+            local id = if index then `{index} {itemKey(item)}` else nil
+            if id ~= named then
+                named = id
+                balloon:showName(if index then focused else list.ring.cells[1], item)
+            end
+        end,
+    })
 end
 
 function pages.Recipes(body)
