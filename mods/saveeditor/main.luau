@@ -153,6 +153,16 @@ local function background(root)
     root:part("LCmnBg")
 end
 
+-- As the storage's header (Storage's P_Header_00): 1920 by 290 down from 550, its texture again across, a texel 1/0.97
+-- (its transform's scale) from where its pane is, its first 7% (its transform's -0.43) above. Ours, 512 by 512, has
+-- purple stripes in its first 300 rows, to a soft wave HEADER_DROP lower than the storage's
+local HEADER, HEADER_TEXTURE, TEXEL = { width = 1920, height = 290, top = 550 }, 512, 0.97
+local HEADER_DROP = 27 -- how much lower its wave is than the storage's, over the first line's icons
+local HEADER_UV = {
+    x = 0.5 - HEADER.width / 2 * TEXEL / HEADER_TEXTURE, y = 0.07 * 256 / HEADER_TEXTURE,
+    width = HEADER.width * TEXEL / HEADER_TEXTURE, height = HEADER.height * TEXEL / HEADER_TEXTURE,
+}
+
 -- A grid as the storage's, of count() slots: icon(index) and count(index) of each, the name of the one the cursor is on
 -- below it
 local function shelf(body, props)
@@ -416,6 +426,7 @@ end
 
 -- shortcut: an icon stays borrowed until its slot shows another, so the last ones stay loaded after the screen closes
 local slotIcons = {} -- by slot (a pocket's index, a storage cell): { name, borrowed }
+local balloon -- the name of what the cursor is on, as the pocket menu's: the screen's, over all
 
 -- What tells one item from another, as a key: its id and its four bytes of parameters (a SaveItemName is 8)
 local function itemKey(item)
@@ -517,8 +528,6 @@ function pages.Pockets(body)
             end,
         }))
     end
-    -- The name of what the cursor is on, as the pocket menu's: its control has to be made, so it comes before the bag
-    local balloon = bag:part("LPocketBalloon", { onTop = true })
     local panes -- of the slots, found once: the bag's are many
     local selected, named -- the slot the cursor is on, and the item whose name shows
     bag:part(POCKET, {
@@ -601,7 +610,8 @@ local ScrollBar = acnh.define({
     ScrollBar = {
         base = "ScrollBarCtrl",
         fields = { position = "0x2e0 f32" },
-        methods = { place = "0x3c759c4 void()", size = "0x3c75d14 void(f32 part)" },
+        -- fit: where the knob goes from and to, N_ScrollArea_00's middle and size less the knob's (0x3c75be4)
+        methods = { place = "0x3c759c4 void()", size = "0x3c75d14 void(f32 part)", fit = "0x3c75be4 void()" },
     },
 }).ScrollBar
 local nothing = types.SaveItemName.new() -- what hides the name, as an empty slot does
@@ -625,8 +635,10 @@ function pages.Storage(body)
         return
     end
     local shelf = body:group({ height = STORAGE_HEIGHT })
-    local balloon = shelf:part("LPocketBalloon", { onTop = true })
     local panes = {} -- of the cells' slots, by their control
+    -- Of each cell, its LStorageBtn: the name is over its middle, the icon's, not the cursor's (B_Btn_00's), as the
+    -- balloon (0x3012438) is over the middle of what it is given
+    local arts = {}
     local list = shelf:list({
         y = STORAGE_TOP - STORAGE_HEIGHT / 2 - BODY_Y, width = SHELF_COLUMNS * SHELF_ROW[1], height = STORAGE_HEIGHT,
         columns = SHELF_COLUMNS, rowHeight = SHELF_ROW[2], gap = 0, count = count, sideways = false,
@@ -641,7 +653,7 @@ function pages.Storage(body)
             editSlot(slotAt, index)
         end,
         cell = function(cell)
-            cell:part(SHELF, {
+            arts[cell] = cell:part(SHELF, {
                 onFrame = function(control, node)
                     local these = panes[control._address]
                     if not these then
@@ -675,11 +687,19 @@ function pages.Storage(body)
     })
     local named -- what the name is of: the slot and its item
     local sized -- the lines the knob is sized for
+    local shortened -- the bar's control, once shorter
     shelf:part("LCmnScrollBar", {
-        x = STORAGE_BAR[1], y = STORAGE_BAR[2] - BODY_Y,
+        x = STORAGE_BAR[1], y = STORAGE_BAR[2] - BODY_Y - HEADER_DROP / 2,
         onFrame = function(control)
-            -- as the game's lists put theirs (0x3763480): at 1 at the top, as long as the lines seen are of all
             local bar = ScrollBar(control._address)
+            if shortened ~= control then -- as much shorter at its top as our header is lower than the storage's
+                shortened, sized = control, nil
+                local area, track = control:find("N_ScrollArea_00"), control:find("W_ScrollBar_00")
+                area.size, area.moved = vector.create(area.size.x, area.size.y - HEADER_DROP), true
+                track.size, track.moved = vector.create(track.size.x - HEADER_DROP, track.size.y), true -- turned up
+                bar:fit()
+            end
+            -- as the game's lists put theirs (0x3763480): at 1 at the top, as long as the lines seen are of all
             bar.position = 1 - list:scrolled()
             bar:place()
             local lines, seen = math.ceil(count() / SHELF_COLUMNS), STORAGE_HEIGHT // SHELF_ROW[2]
@@ -693,7 +713,7 @@ function pages.Storage(body)
             local id = if index then `{index} {itemKey(item)}` else nil
             if id ~= named then
                 named = id
-                balloon:showName(if index then focused else list.ring.cells[1], item)
+                balloon:showName(arts[if index then focused else list.ring.cells[1]], item)
             end
         end,
     })
@@ -833,6 +853,7 @@ local TABS = {
     { name = "Island", icon = "Layout_MenuIcon_Kabu" },
 }
 local TABS_Y = 438 -- MenuRecipe's W_CategoryBase_00
+local TAB_INK = { 104, 58, 160 } -- the shown tab's icon: a darker purple than the header's
 
 local shown = "Player"
 local body
@@ -842,6 +863,14 @@ editor = screen.new({
     color = COLOR,
     build = function(root)
         background(root)
+        -- Over the pages, as these are drawn after what is made after them: the header, then the tabs, then the name
+        -- of what the cursor is on (made before the pockets' bag, whose layout has no control so it is the last part)
+        if game.api >= 2 then -- before, images showed all of their texture
+            root:image({
+                y = HEADER.top - HEADER.height / 2, width = HEADER.width, height = HEADER.height, uv = HEADER_UV,
+                texture = "Layout_SaveEditorHeader", onTop = true,
+            })
+        end
         local tabs = root:tabs(TABS, function()
             return shown
         end, function(name)
@@ -849,8 +878,9 @@ editor = screen.new({
             editor:key("x", nil)
             body:clear()
             pages[name](body)
-        end)
-        tabs.props.y = TABS_Y
+        end, { ink = TAB_INK })
+        tabs.props.y, tabs.props.onTop = TABS_Y, true
+        balloon = if game.api >= 2 then root:part("LPocketBalloon", { onTop = true }) else nil
         body = root:column({ y = -60, width = 1660, gap = 16 })
         pages[shown](body)
     end,
