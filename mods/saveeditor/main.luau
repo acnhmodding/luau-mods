@@ -21,6 +21,44 @@ local CARD_HIDDEN = {
     "N_FavInv_00", "N_DateInv_00", "N_Fav_00", "N_RemakeOK_00", "N_Align_01", "N_Ef_00", "N_CaptureSh_00",
     "P_CaptureSh_00", "L_LoadingIcon_00", "P_Icon_00",
 }
+-- The pocket menu (PocketMenu), of which only its bag shows: N_Size_01 (y -40, at 1.13) and N_InOut_00 and N_Null_00
+-- (120 and -119.4) over N_ModeBag_00, which has the slots
+local POCKET = "PocketMenu"
+local POCKET_HIDDEN = {
+    "N_InOutBG_00", "N_Bag40_05", "N_Normal20_01", "N_Normal30_00", "N_InOutEtc_00", "N_InOutEtc_01", "N_ModeItemSel_00",
+    "N_Bag_06", "L_DragBtn_00", "L_ExchangeBtn_00", "N_In_02", "N_Loop_02", "N_InOut_01", "L_ReleasedInsectNum_00",
+}
+local POCKET_SCALE, POCKET_Y, POCKET_SLOTS = 1.13, -40, 120 - 119.4
+-- The largest bag, P_Base40_00 (492 high): N_Size_00 as N_Size_01, N_Capture_00 at 212, N_ChgScale_00 at -18 and 1.02,
+-- N_40_00 at 18, N_BaseIn_02 at -18, it at 18
+local BAG_MIDDLE = POCKET_Y + POCKET_SCALE * (212 - 18 + 1.02 * (18 - 18 + 18))
+local BAG_HEIGHT = POCKET_SCALE * 1.02 * 492
+-- A slot (LPocketBtn): B_Btn_00 70 wide, P_Icon_00 128 at 0.7, T_Num_01 at 30, -30 in N_Select_02 at 0.9
+local SLOT, SLOT_ICON, SLOT_COUNT, SLOT_COUNT_SIZE = 70, 128 * 0.7, 30 * 0.9, 30 * 0.9
+-- PocketMenu_ModeBag at frames 0, 1, 2: N_ModeBag_00's y, and the slots' lines (L_Btn_00 to 19, then L_BtnBag_00 to 19),
+-- at a scale, each at x and y
+local X20 = { -400, -312, -223, -134, -45, 45, 134, 223, 312, 400 }
+local X30 = { -396, -308, -220.5, -132.5, -44.5, 44.5, 132.5, 220.5, 308, 396 }
+local X40 = { -392, -304, -218, -131, -44, 44, 131, 218, 304, 392 }
+local X40_BAG = { -392, -304, -218, -131, -44, 44, 131, 218, 305, 392 }
+local BAGS = {
+    [20] = { y = 10, lines = {
+        { 0.95, X20, { 237, 258, 276, 284, 290, 290, 284, 276, 258, 237 } },
+        { 0.95, X20, { 133, 154, 171, 180, 185, 185, 180, 171, 154, 133 } },
+    } },
+    [30] = { y = 30, lines = {
+        { 0.93, X30, { 273, 294, 312, 320, 326, 326, 320, 312, 294, 273 } },
+        { 0.93, X30, { 179, 200, 217, 226, 231, 231, 226, 217, 200, 179 } },
+        { 0.9, X30, { 85, 106, 124, 132, 138, 138, 132, 124, 106, 85 } },
+    } },
+    [40] = { y = 10, lines = {
+        { 0.9, X40, { 302, 324, 343, 351, 357, 357, 351, 343, 324, 302 } },
+        { 0.9, X40, { 222, 245, 259, 268, 273, 273, 268, 259, 245, 222 } },
+        { 0.9, X40_BAG, { 136, 162, 176, 186, 191, 191, 186, 176, 162, 136 } },
+        { 0.9, X40_BAG, { 53, 78, 93, 102, 108, 108, 102, 93, 78, 53 } },
+    } },
+}
+
 local NOT_LEARNED = 0.35
 local FORM = 1100 -- as wide as the bank app's window (1000), with the cursor's room
 
@@ -303,6 +341,42 @@ function pages.Player(body)
     amount(body, "Poki", function() return acnh.poki() end, function(_, by) acnh.addPoki(by) end, 999999, "Poki")
 end
 
+-- What A does on a slot, slotAt(index) from 1: an item for an empty one, else another, how many, or none
+local function editSlot(slotAt, index)
+    local slot = slotAt(index)
+    if not isThere(slot) then
+        pickItem(function(id)
+            local item, now = acnh.item(id), slotAt(index)
+            if item and now then
+                put(now, item)
+            end
+        end)
+        return
+    end
+    screen.choose({ text = nameOf(slot.UniqueID), choices = { "Another item", "How many", "Take it away" } }, function(choice)
+        slot = slotAt(index)
+        if not slot then
+            return
+        elseif choice == 1 then
+            pickItem(function(id)
+                local item, now = acnh.item(id), slotAt(index)
+                if item and now then
+                    put(now, item)
+                end
+            end)
+        elseif choice == 2 then
+            screen.prompt({ max = 999, title = "How many" }, function(count)
+                local now = slotAt(index)
+                if count and isThere(now) then
+                    setCount(now, count)
+                end
+            end)
+        elseif choice == 3 then
+            empty(slot)
+        end
+    end)
+end
+
 -- A grid of slots: count() of them, slotAt(index) from 1
 local function slotGrid(body, count, slotAt)
     shelf(body, {
@@ -320,52 +394,65 @@ local function slotGrid(body, count, slotAt)
             return if isThere(slot) then nameOf(slot.UniqueID) else nil
         end,
         onPress = function(index)
-            local slot = slotAt(index)
-            if not isThere(slot) then
-                pickItem(function(id)
-                    local item, now = acnh.item(id), slotAt(index)
-                    if item and now then
-                        put(now, item)
-                    end
-                end)
-                return
-            end
-            screen.choose({ text = nameOf(slot.UniqueID), choices = { "Another item", "How many", "Take it away" } }, function(choice)
-                slot = slotAt(index)
-                if not slot then
-                    return
-                elseif choice == 1 then
-                    pickItem(function(id)
-                        local item, now = acnh.item(id), slotAt(index)
-                        if item and now then
-                            put(now, item)
-                        end
-                    end)
-                elseif choice == 2 then
-                    screen.prompt({ max = 999, title = "How many" }, function(count)
-                        local now = slotAt(index)
-                        if count and isThere(now) then
-                            setCount(now, count)
-                        end
-                    end)
-                elseif choice == 3 then
-                    empty(slot)
-                end
-            end)
+            editSlot(slotAt, index)
         end,
     })
 end
 
+-- As the pocket menu: its bag, of as many as the player has, with the slots where it has them
 function pages.Pockets(body)
     local pockets = perFrame(function()
         local player = me()
         return if player then player:pockets() else {}
     end)
-    slotGrid(body, function()
-        return #pockets()
-    end, function(index)
+    local function slotAt(index)
         return pockets()[index]
-    end)
+    end
+    local size = if BAGS[#pockets()] then #pockets() else 20
+    local hideRest = hide(POCKET_HIDDEN)
+    local bag = body:group({ height = BAG_HEIGHT })
+    bag:part(POCKET, {
+        y = -BAG_MIDDLE,
+        onFrame = function(control)
+            hideRest(control)
+            for each in BAGS do
+                control:find(`N_{each}_00`).visible = each == size
+            end
+            control:find("N_ChgScale_00"):resize(if size == 40 then 1.02 else 1) -- PocketMenu_ModeBag's
+        end,
+    })
+    local slots = {}
+    for _, line in BAGS[size].lines do
+        local scale, xs, ys = POCKET_SCALE * line[1], line[2], line[3]
+        for i, x in xs do
+            local index = #slots + 1
+            local y = POCKET_Y + POCKET_SCALE * (POCKET_SLOTS + BAGS[size].y + ys[i]) - BAG_MIDDLE
+            local slot = bag:button({
+                x = POCKET_SCALE * x, y = y, width = SLOT * scale, height = SLOT * scale,
+                onPress = function()
+                    editSlot(slotAt, index)
+                end,
+            })
+            slot:image({ width = SLOT_ICON * scale, height = SLOT_ICON * scale, texture = function()
+                local now = slotAt(index)
+                return if isThere(now) then now:icon() else nil
+            end })
+            slot:text(function()
+                local now = slotAt(index)
+                local count = if isThere(now) then countOf(now) else 1
+                return if count > 1 then tostring(count) else ""
+            end, {
+                x = SLOT_COUNT * scale, y = -SLOT_COUNT * scale, size = SLOT_COUNT_SIZE * scale, color = SHELF_INK, room = 4,
+            })
+            table.insert(slots, slot)
+        end
+    end
+    body:text(function()
+        local focused = body.owner.focused
+        local index = focused and table.find(slots, focused)
+        local now = if index then slotAt(index) else nil
+        return if isThere(now) then nameOf(now.UniqueID) else ""
+    end, { size = 36, color = INK, room = 48 })
 end
 
 function pages.Storage(body)
